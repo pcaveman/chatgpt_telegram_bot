@@ -1,8 +1,8 @@
-version: "1"
+version: "2"
 
 services:
-  chatgpt_telegram_bot1:
-    container_name: chatgpt_telegram_bot_pi
+  secretary_telegram_bot_pi:
+    container_name: secretary_telegram_bot_pi
     command: python3 bot/bot.py
     restart: always
     build:

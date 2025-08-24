@@ -342,10 +342,10 @@ class ChatGPT:
 
 
 async def transcribe_audio(audio_file, language=None) -> str:
-    kwargs = {"model": "whisper-1", "file": audio_file}
     if language:
-        kwargs["language"] = language
-    r = await openai.Audio.atranscribe(**kwargs)
+        r = await openai.Audio.atranscribe(model="whisper-1", file=audio_file, language=language)
+    else:
+        r = await openai.Audio.atranscribe(model="whisper-1", file=audio_file)
     return r["text"] or ""
 
 
