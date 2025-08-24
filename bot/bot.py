@@ -6,6 +6,8 @@ import html
 import json
 from datetime import datetime
 import openai
+import tempfile
+import os
 
 import telegram
 from telegram import (
@@ -41,16 +43,16 @@ user_semaphores = {}
 user_tasks = {}
 
 HELP_MESSAGE = """Commands:
-⚪ /retry – Regenerate last bot answer
 ⚪ /new – Start new dialog
-⚪ /mode – Select chat mode
-⚪ /settings – Show settings
+⚪ /language – Change transcription language
 ⚪ /balance – Show balance
 ⚪ /help – Show help
 
-🎨 Generate images from text prompts in <b>👩‍🎨 Artist</b> /mode
+📝 I'm your <b>Secretary</b> - I transcribe voice messages in multiple languages
+🌍 Supported languages: English, Russian, Italian, Spanish, Deutsch, French
+🎤 Send <b>Voice Messages</b> for transcription
+⏱️ Long messages (>1 min) are automatically split into chunks for better accuracy
 👥 Add bot to <b>group chat</b>: /help_group_chat
-🎤 You can send <b>Voice Messages</b> instead of text
 """
 
 HELP_GROUP_CHAT_MESSAGE = """You can add bot to any <b>group chat</b> to help and entertain its participants!
@@ -89,6 +91,10 @@ async def register_user_if_not_exists(update: Update, context: CallbackContext, 
 
     if db.get_user_attribute(user.id, "current_model") is None:
         db.set_user_attribute(user.id, "current_model", config.models["available_text_models"][0])
+    
+    # Always set to secretary mode since it's the only mode
+    if db.get_user_attribute(user.id, "current_chat_mode") is None:
+        db.set_user_attribute(user.id, "current_chat_mode", "secretary")
 
     # back compatibility for n_used_tokens field
     n_used_tokens = db.get_user_attribute(user.id, "n_used_tokens")
@@ -108,6 +114,10 @@ async def register_user_if_not_exists(update: Update, context: CallbackContext, 
     # image generation
     if db.get_user_attribute(user.id, "n_generated_images") is None:
         db.set_user_attribute(user.id, "n_generated_images", 0)
+    
+    # secretary language
+    if db.get_user_attribute(user.id, "secretary_language") is None:
+        db.set_user_attribute(user.id, "secretary_language", None)
 
 
 async def is_bot_mentioned(update: Update, context: CallbackContext):
@@ -136,11 +146,14 @@ async def start_handle(update: Update, context: CallbackContext):
     db.set_user_attribute(user_id, "last_interaction", datetime.now())
     db.start_new_dialog(user_id)
 
-    reply_text = "Hi! I'm <b>ChatGPT</b> bot implemented with OpenAI API 🤖\n\n"
+    reply_text = "Hi! I'm your <b>Secretary</b> bot 📝\n\n"
     reply_text += HELP_MESSAGE
 
     await update.message.reply_text(reply_text, parse_mode=ParseMode.HTML)
-    await show_chat_modes_handle(update, context)
+    
+    # Show language selection if not set
+    if not db.get_user_attribute(user_id, "secretary_language"):
+        await show_language_selection(update, context)
 
 
 async def help_handle(update: Update, context: CallbackContext):
@@ -506,8 +519,23 @@ async def voice_message_handle(update: Update, context: CallbackContext):
     await register_user_if_not_exists(update, context, update.message.from_user)
     if await is_previous_message_not_answered_yet(update, context): return
 
+    # Always use secretary handler since it's the only mode
+    await secretary_voice_message_handle(update, context)
+
+
+async def secretary_voice_message_handle(update: Update, context: CallbackContext):
+    """Handle voice messages in Secretary mode with language selection and splitting"""
+    await register_user_if_not_exists(update, context, update.message.from_user)
+    if await is_previous_message_not_answered_yet(update, context): return
+
     user_id = update.message.from_user.id
     db.set_user_attribute(user_id, "last_interaction", datetime.now())
+
+    # Check if user has selected a language
+    selected_language = db.get_user_attribute(user_id, "secretary_language")
+    if not selected_language:
+        await show_language_selection(update, context)
+        return
 
     voice = update.message.voice
     voice_file = await context.bot.get_file(voice.file_id)
@@ -515,17 +543,155 @@ async def voice_message_handle(update: Update, context: CallbackContext):
     # store file in memory, not on disk
     buf = io.BytesIO()
     await voice_file.download_to_memory(buf)
-    buf.name = "voice.oga"  # file extension is required
-    buf.seek(0)  # move cursor to the beginning of the buffer
+    buf.name = "voice.oga"
+    buf.seek(0)
 
-    transcribed_text = await openai_utils.transcribe_audio(buf)
-    text = f"🎤: <i>{transcribed_text}</i>"
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+    try:
+        if voice.duration <= 60:  # 1 minute or less
+            # Single transcription
+            transcribed_text = await openai_utils.transcribe_audio(buf, language=selected_language)
+            await send_transcription_result(update, context, transcribed_text)
+        else:
+            # Split and transcribe
+            await handle_long_voice_message(update, context, buf, voice.duration, selected_language)
+        
+        # update n_transcribed_seconds
+        db.set_user_attribute(user_id, "n_transcribed_seconds", voice.duration + db.get_user_attribute(user_id, "n_transcribed_seconds"))
+        
+    except Exception as e:
+        await update.message.reply_text(f"🚫 Transcription failed: {str(e)}", parse_mode=ParseMode.HTML)
 
-    # update n_transcribed_seconds
-    db.set_user_attribute(user_id, "n_transcribed_seconds", voice.duration + db.get_user_attribute(user_id, "n_transcribed_seconds"))
 
-    await message_handle(update, context, message=transcribed_text)
+async def show_language_selection(update: Update, context: CallbackContext):
+    """Show language selection buttons for Secretary mode"""
+    languages = {
+        "en": "🇺🇸 English",
+        "ru": "🇷🇺 Russian", 
+        "it": "🇮🇹 Italian",
+        "es": "🇪🇸 Spanish",
+        "de": "🇩🇪 Deutsch",
+        "fr": "🇫🇷 French"
+    }
+    
+    keyboard = []
+    for lang_code, lang_name in languages.items():
+        keyboard.append([InlineKeyboardButton(lang_name, callback_data=f"set_secretary_lang|{lang_code}")])
+    
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    text = "🌍 Please select your transcription language:"
+    
+    await update.message.reply_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+
+
+async def set_secretary_language_handle(update: Update, context: CallbackContext):
+    """Handle language selection for Secretary mode"""
+    await register_user_if_not_exists(update.callback_query, context, update.callback_query.from_user)
+    user_id = update.callback_query.from_user.id
+
+    query = update.callback_query
+    await query.answer()
+
+    _, lang_code = query.data.split("|")
+    
+    languages = {
+        "en": "English",
+        "ru": "Russian", 
+        "it": "Italian",
+        "es": "Spanish",
+        "de": "Deutsch",
+        "fr": "French"
+    }
+    
+    db.set_user_attribute(user_id, "secretary_language", lang_code)
+    
+    lang_name = languages.get(lang_code, lang_code)
+    await context.bot.send_message(
+        update.callback_query.message.chat.id,
+        f"✅ Transcription language set to <b>{lang_name}</b>. Now you can send voice messages for transcription!",
+        parse_mode=ParseMode.HTML
+    )
+
+
+async def handle_long_voice_message(update: Update, context: CallbackContext, audio_buffer, duration, language):
+    """Handle voice messages longer than 1 minute by splitting them into 1-minute chunks"""
+    try:
+        # Import pydub for audio processing
+        try:
+            from pydub import AudioSegment
+        except ImportError:
+            # Fallback: send entire audio to OpenAI if pydub is not available
+            await update.message.reply_text("⚠️ Audio splitting not available. Processing entire audio...", parse_mode=ParseMode.HTML)
+            transcribed_text = await openai_utils.transcribe_audio(audio_buffer, language=language)
+            await send_transcription_result(update, context, transcribed_text)
+            return
+
+        # Save audio buffer to temporary file
+        with tempfile.NamedTemporaryFile(suffix=".oga", delete=False) as temp_file:
+            audio_buffer.seek(0)
+            temp_file.write(audio_buffer.read())
+            temp_audio_path = temp_file.name
+
+        try:
+            # Load audio with pydub
+            audio = AudioSegment.from_file(temp_audio_path)
+            
+            # Split into 1-minute (60 second) chunks
+            chunk_length_ms = 60 * 1000  # 60 seconds in milliseconds
+            chunks = []
+            
+            for i in range(0, len(audio), chunk_length_ms):
+                chunk = audio[i:i + chunk_length_ms]
+                chunks.append(chunk)
+            
+            # Process each chunk
+            transcribed_texts = []
+            total_chunks = len(chunks)
+            
+            await update.message.reply_text(f"🔄 Processing {total_chunks} audio chunks...", parse_mode=ParseMode.HTML)
+            
+            for i, chunk in enumerate(chunks):
+                # Save chunk to temporary file
+                with tempfile.NamedTemporaryFile(suffix=".oga", delete=False) as chunk_file:
+                    chunk.export(chunk_file.name, format="ogg")
+                    
+                    # Transcribe chunk
+                    with open(chunk_file.name, 'rb') as f:
+                        chunk_buffer = io.BytesIO(f.read())
+                        chunk_buffer.name = f"chunk_{i+1}.oga"
+                        
+                        chunk_text = await openai_utils.transcribe_audio(chunk_buffer, language=language)
+                        transcribed_texts.append(chunk_text)
+                        
+                        # Send progress update
+                        await update.message.reply_text(f"✅ Chunk {i+1}/{total_chunks} completed", parse_mode=ParseMode.HTML)
+                    
+                    # Clean up chunk file
+                    os.unlink(chunk_file.name)
+            
+            # Merge all transcribed texts
+            full_transcription = " ".join(transcribed_texts).strip()
+            await send_transcription_result(update, context, full_transcription)
+            
+        finally:
+            # Clean up temporary audio file
+            os.unlink(temp_audio_path)
+            
+    except Exception as e:
+        await update.message.reply_text(f"🚫 Failed to process long voice message: {str(e)}", parse_mode=ParseMode.HTML)
+
+
+async def send_transcription_result(update: Update, context: CallbackContext, text):
+    """Send transcription result, splitting if it exceeds Telegram's message limit"""
+    max_length = 4096  # Telegram's message limit
+    
+    if len(text) <= max_length:
+        await update.message.reply_text(f"🎤: <i>{text}</i>", parse_mode=ParseMode.HTML)
+    else:
+        # Split the text into chunks
+        chunks = [text[i:i + max_length] for i in range(0, len(text), max_length)]
+        for i, chunk in enumerate(chunks):
+            prefix = f"🎤 ({i+1}/{len(chunks)}): " if len(chunks) > 1 else "🎤: "
+            await update.message.reply_text(f"{prefix}<i>{chunk}</i>", parse_mode=ParseMode.HTML)
 
 
 async def generate_image_handle(update: Update, context: CallbackContext, message=None):
@@ -672,6 +838,42 @@ async def set_chat_mode_handle(update: Update, context: CallbackContext):
         f"{config.chat_modes[chat_mode]['welcome_message']}",
         parse_mode=ParseMode.HTML
     )
+    
+    # If Secretary mode is selected, show language selection
+    if chat_mode == "secretary":
+        await show_language_selection_for_secretary(update.callback_query, context    )
+
+
+async def language_handle(update: Update, context: CallbackContext):
+    """Handle /language command to change transcription language"""
+    await register_user_if_not_exists(update, context, update.message.from_user)
+    await show_language_selection(update, context)
+
+
+async def show_language_selection_for_secretary(query, context: CallbackContext):
+    """Show language selection for Secretary mode after mode selection"""
+    languages = {
+        "en": "🇺🇸 English",
+        "ru": "🇷🇺 Russian", 
+        "it": "🇮🇹 Italian",
+        "es": "🇪🇸 Spanish",
+        "de": "🇩🇪 Deutsch",
+        "fr": "🇫🇷 French"
+    }
+    
+    keyboard = []
+    for lang_code, lang_name in languages.items():
+        keyboard.append([InlineKeyboardButton(lang_name, callback_data=f"set_secretary_lang|{lang_code}")])
+    
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    text = "🌍 Please select your transcription language:"
+    
+    await context.bot.send_message(
+        query.message.chat.id,
+        text,
+        reply_markup=reply_markup,
+        parse_mode=ParseMode.HTML
+    )
 
 
 def get_settings_menu(user_id: int):
@@ -811,8 +1013,7 @@ async def error_handle(update: Update, context: CallbackContext) -> None:
 async def post_init(application: Application):
     await application.bot.set_my_commands([
         BotCommand("/new", "Start new dialog"),
-        BotCommand("/mode", "Select chat mode"),
-        BotCommand("/retry", "Re-generate response for previous query"),
+        BotCommand("/language", "Change transcription language"),
         BotCommand("/balance", "Show balance"),
         BotCommand("/settings", "Show settings"),
         BotCommand("/help", "Show help message"),
@@ -847,15 +1048,14 @@ def run_bot() -> None:
     application.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND & user_filter, message_handle))
     application.add_handler(MessageHandler(filters.VIDEO & ~filters.COMMAND & user_filter, unsupport_message_handle))
     application.add_handler(MessageHandler(filters.Document.ALL & ~filters.COMMAND & user_filter, unsupport_message_handle))
-    application.add_handler(CommandHandler("retry", retry_handle, filters=user_filter))
+
     application.add_handler(CommandHandler("new", new_dialog_handle, filters=user_filter))
     application.add_handler(CommandHandler("cancel", cancel_handle, filters=user_filter))
+    application.add_handler(CommandHandler("language", language_handle, filters=user_filter))
 
     application.add_handler(MessageHandler(filters.VOICE & user_filter, voice_message_handle))
 
-    application.add_handler(CommandHandler("mode", show_chat_modes_handle, filters=user_filter))
-    application.add_handler(CallbackQueryHandler(show_chat_modes_callback_handle, pattern="^show_chat_modes"))
-    application.add_handler(CallbackQueryHandler(set_chat_mode_handle, pattern="^set_chat_mode"))
+    application.add_handler(CallbackQueryHandler(set_secretary_language_handle, pattern="^set_secretary_lang"))
 
     application.add_handler(CommandHandler("settings", settings_handle, filters=user_filter))
     application.add_handler(CallbackQueryHandler(set_settings_handle, pattern="^set_settings"))
