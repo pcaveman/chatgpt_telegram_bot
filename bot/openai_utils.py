@@ -1,8 +1,10 @@
 import base64
+import json
 from io import BytesIO
 import config
 import logging
 
+import aiohttp
 import tiktoken
 import openai
 
@@ -342,11 +344,57 @@ class ChatGPT:
 
 
 async def transcribe_audio(audio_file, language=None) -> str:
+    if config.transcription_provider == "local":
+        return await _transcribe_local(audio_file)
+    return await _transcribe_openai(audio_file, language=language)
+
+
+async def _transcribe_openai(audio_file, language=None) -> str:
+    model = config.transcription_openai.get("model", "whisper-1")
     if language:
-        r = await openai.Audio.atranscribe(model="whisper-1", file=audio_file, language=language)
+        r = await openai.Audio.atranscribe(model=model, file=audio_file, language=language)
     else:
-        r = await openai.Audio.atranscribe(model="whisper-1", file=audio_file)
+        r = await openai.Audio.atranscribe(model=model, file=audio_file)
     return r["text"] or ""
+
+
+async def _transcribe_local(audio_file) -> str:
+    local_config = config.transcription_local
+    base_url = local_config.get("base_url")
+    if not base_url:
+        raise ValueError("transcription.local.base_url is not configured")
+
+    model = local_config.get("model", "base")
+    max_file_size_mb = local_config.get("max_file_size_mb", 25)
+    timeout_seconds = local_config.get("timeout_seconds", 120)
+
+    audio_file.seek(0)
+    audio_bytes = audio_file.read()
+    file_size_mb = len(audio_bytes) / (1024 * 1024)
+    if file_size_mb > max_file_size_mb:
+        raise ValueError(
+            f"Audio file size ({file_size_mb:.1f} MB) exceeds local limit ({max_file_size_mb} MB)"
+        )
+
+    filename = getattr(audio_file, "name", "audio.oga")
+    form = aiohttp.FormData()
+    form.add_field("file", audio_bytes, filename=filename, content_type="application/octet-stream")
+    form.add_field("model", model)
+
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(base_url, data=form) as response:
+            body = await response.text()
+            if response.status >= 400:
+                snippet = body[:200] if body else response.reason
+                raise RuntimeError(f"Local transcription failed ({response.status}): {snippet}")
+
+    try:
+        result = json.loads(body)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"Local transcription returned invalid JSON: {body[:200]}") from e
+
+    return result.get("text") or ""
 
 
 async def generate_images(prompt, n_images=4, size="512x512"):

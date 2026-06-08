@@ -72,6 +72,12 @@ def split_text_into_chunks(text, chunk_size):
         yield text[i:i + chunk_size]
 
 
+def _transcription_chunk_duration_seconds():
+    if config.transcription_provider == "local":
+        return config.transcription_local.get("chunk_duration_seconds", 60)
+    return config.transcription_openai.get("chunk_duration_seconds", 60)
+
+
 async def register_user_if_not_exists(update: Update, context: CallbackContext, user: User):
     if not db.check_if_user_exists(user.id):
         db.add_new_user(
@@ -547,13 +553,14 @@ async def secretary_voice_message_handle(update: Update, context: CallbackContex
     buf.seek(0)
 
     try:
-        if voice.duration <= 60:  # 1 minute or less
+        chunk_duration = _transcription_chunk_duration_seconds()
+        if voice.duration <= chunk_duration:
             # Single transcription
             transcribed_text = await openai_utils.transcribe_audio(buf, language=selected_language)
             await send_transcription_result(update, context, transcribed_text)
         else:
             # Split and transcribe
-            await handle_long_voice_message(update, context, buf, voice.duration, selected_language)
+            await handle_long_voice_message(update, context, buf, voice.duration, selected_language, chunk_duration)
         
         # update n_transcribed_seconds
         db.set_user_attribute(user_id, "n_transcribed_seconds", voice.duration + db.get_user_attribute(user_id, "n_transcribed_seconds"))
@@ -612,8 +619,8 @@ async def set_secretary_language_handle(update: Update, context: CallbackContext
     )
 
 
-async def handle_long_voice_message(update: Update, context: CallbackContext, audio_buffer, duration, language):
-    """Handle voice messages longer than 1 minute by splitting them into 1-minute chunks"""
+async def handle_long_voice_message(update: Update, context: CallbackContext, audio_buffer, duration, language, chunk_duration):
+    """Handle voice messages longer than chunk_duration by splitting them into chunks"""
     try:
         # Import pydub for audio processing
         try:
@@ -635,8 +642,8 @@ async def handle_long_voice_message(update: Update, context: CallbackContext, au
             # Load audio with pydub
             audio = AudioSegment.from_file(temp_audio_path)
             
-            # Split into 1-minute (60 second) chunks
-            chunk_length_ms = 60 * 1000  # 60 seconds in milliseconds
+            # Split into chunks
+            chunk_length_ms = chunk_duration * 1000
             chunks = []
             
             for i in range(0, len(audio), chunk_length_ms):

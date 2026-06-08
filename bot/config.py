@@ -21,6 +21,12 @@ enable_message_streaming = config_yaml.get("enable_message_streaming", True)
 return_n_generated_images = config_yaml.get("return_n_generated_images", 1)
 image_size = config_yaml.get("image_size", "512x512")
 n_chat_modes_per_page = config_yaml.get("n_chat_modes_per_page", 5)
+
+_transcription = config_yaml.get("transcription", {})
+transcription_provider = _transcription.get("provider", "openai")
+transcription_openai = _transcription.get("openai", {})
+transcription_local = _transcription.get("local", {})
+
 #mongodb_uri = f"mongodb://mongo:{config_env['MONGODB_PORT']}"
 
 # chat_modes
