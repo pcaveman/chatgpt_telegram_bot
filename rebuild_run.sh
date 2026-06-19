@@ -1,0 +1,5 @@
+docker stop secretary_telegram_bot_pi
+docker rm secretary_telegram_bot_pi
+docker rmi secretary_telegram_bot_pi
+docker rmi chatgpt_telegram_bot_secretary_telegram_bot_pi
+docker build -t chatgpt_telegram_bot_secretary_telegram_bot_pi:latest .
