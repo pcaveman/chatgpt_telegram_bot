@@ -3,7 +3,10 @@
     "deny": [
       "Read(config/config.env)",
       "Grep(config/config.env)",
-      "Glob(config/config.env)"
+      "Glob(config/config.env)",
+      "Read(config/config.secretary.env)",
+      "Grep(config/config.secretary.env)",
+      "Glob(config/config.secretary.env)"
     ]
   }
 }
