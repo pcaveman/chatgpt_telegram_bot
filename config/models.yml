@@ -1,4 +1,6 @@
 available_text_models: ["gpt-3.5-turbo", "gpt-3.5-turbo-16k", "gpt-4-1106-preview", "gpt-4-vision-preview", "gpt-4", "text-davinci-003"]
+# Note: when chat.provider is "local" (see config.yml), bot/config.py overrides
+# available_text_models to just the configured local model at runtime.
 
 info:
   gpt-3.5-turbo:
@@ -78,6 +80,19 @@ info:
       Smart: 3
       Fast: 2
       Cheap: 3
+
+  gemma4:latest:
+    type: chat_completion
+    name: Gemma (local)
+    description: <b>Local</b> model served via Ollama on the same host. Free and private, but only as smart as the local hardware allows.
+
+    price_per_1000_input_tokens: 0
+    price_per_1000_output_tokens: 0
+
+    scores:
+      Smart: 3
+      Fast: 3
+      Cheap: 5
 
   dalle-2:
      type: image

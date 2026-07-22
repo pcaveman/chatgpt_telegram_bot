@@ -18,6 +18,13 @@ transcription:
     max_file_size_mb: 25
     timeout_seconds: 120
 
+chat:
+  provider: openai  # openai | local
+  local:
+    base_url: "http://localhost:11434" # Ollama's default port; run the bot with network_mode: host (see docker-compose.yml) to reach a sibling Ollama container via localhost
+    model: "gemma4:latest" # the only text model offered in /settings when provider is local
+    timeout_seconds: 120
+
 # prices
 chatgpt_price_per_1000_tokens: 0.002
 gpt_price_per_1000_tokens: 0.02

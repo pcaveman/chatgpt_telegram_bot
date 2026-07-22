@@ -37,7 +37,7 @@ class Database:
             "last_interaction": datetime.now(),
             "first_seen": datetime.now(),
             "current_dialog_id": None,
-            "current_chat_mode": "assistant",
+            "current_chat_mode": "secretary" if config.bot_mode == "secretary" else "assistant",
             "current_model": config.models["available_text_models"][0],
             "n_used_tokens": {},
             "n_generated_images": 0,

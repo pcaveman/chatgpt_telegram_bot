@@ -28,7 +28,10 @@ OPENAI_COMPLETION_OPTIONS = {
 
 class ChatGPT:
     def __init__(self, model="gpt-3.5-turbo"):
-        assert model in {"text-davinci-003", "gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview", "gpt-4-vision-preview"}, f"Unknown model: {model}"
+        allowed_models = {"text-davinci-003", "gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview", "gpt-4-vision-preview"}
+        if config.chat_provider == "local":
+            allowed_models = set(config.models["available_text_models"])
+        assert model in allowed_models, f"Unknown model: {model}"
         self.model = model
 
     async def send_message(self, message, dialog_messages=[], chat_mode="assistant"):
@@ -39,7 +42,10 @@ class ChatGPT:
         answer = None
         while answer is None:
             try:
-                if self.model in {"gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview", "gpt-4-vision-preview"}:
+                if config.chat_provider == "local":
+                    messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
+                    answer, n_input_tokens, n_output_tokens = await _ollama_chat(self.model, messages)
+                elif self.model in {"gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview", "gpt-4-vision-preview"}:
                     messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
 
                     r = await openai.ChatCompletion.acreate(
@@ -48,6 +54,7 @@ class ChatGPT:
                         **OPENAI_COMPLETION_OPTIONS
                     )
                     answer = r.choices[0].message["content"]
+                    n_input_tokens, n_output_tokens = r.usage.prompt_tokens, r.usage.completion_tokens
                 elif self.model == "text-davinci-003":
                     prompt = self._generate_prompt(message, dialog_messages, chat_mode)
                     r = await openai.Completion.acreate(
@@ -56,11 +63,11 @@ class ChatGPT:
                         **OPENAI_COMPLETION_OPTIONS
                     )
                     answer = r.choices[0].text
+                    n_input_tokens, n_output_tokens = r.usage.prompt_tokens, r.usage.completion_tokens
                 else:
                     raise ValueError(f"Unknown model: {self.model}")
 
                 answer = self._postprocess_answer(answer)
-                n_input_tokens, n_output_tokens = r.usage.prompt_tokens, r.usage.completion_tokens
             except openai.error.InvalidRequestError as e:  # too many tokens
                 if len(dialog_messages) == 0:
                     raise ValueError("Dialog messages is reduced to zero, but still has too many tokens to make completion") from e
@@ -80,7 +87,17 @@ class ChatGPT:
         answer = None
         while answer is None:
             try:
-                if self.model in {"gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview"}:
+                if config.chat_provider == "local":
+                    messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
+
+                    answer = ""
+                    n_input_tokens, n_output_tokens = 0, 0
+                    async for partial_answer, n_input_tokens, n_output_tokens in _ollama_chat_stream(self.model, messages):
+                        answer = partial_answer
+                        n_first_dialog_messages_removed = 0
+                        yield "not_finished", answer, (n_input_tokens, n_output_tokens), n_first_dialog_messages_removed
+
+                elif self.model in {"gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview"}:
                     messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
 
                     r_gen = await openai.ChatCompletion.acreate(
@@ -341,6 +358,55 @@ class ChatGPT:
         n_output_tokens = len(encoding.encode(answer))
 
         return n_input_tokens, n_output_tokens
+
+
+async def _ollama_chat(model, messages):
+    """Non-streaming call to a local Ollama server's native chat API."""
+    base_url = config.chat_local.get("base_url", "http://localhost:11434").rstrip("/")
+    timeout_seconds = config.chat_local.get("timeout_seconds", 120)
+    payload = {"model": model, "messages": messages, "stream": False}
+
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(f"{base_url}/api/chat", json=payload) as response:
+            body = await response.text()
+            if response.status >= 400:
+                raise RuntimeError(f"Local chat request failed ({response.status}): {body[:200]}")
+
+    data = json.loads(body)
+    answer = data["message"]["content"]
+    n_input_tokens = data.get("prompt_eval_count", 0)
+    n_output_tokens = data.get("eval_count", 0)
+    return answer, n_input_tokens, n_output_tokens
+
+
+async def _ollama_chat_stream(model, messages):
+    """Streaming call to a local Ollama server's native chat API. Yields (answer_so_far, n_input_tokens, n_output_tokens)."""
+    base_url = config.chat_local.get("base_url", "http://localhost:11434").rstrip("/")
+    timeout_seconds = config.chat_local.get("timeout_seconds", 120)
+    payload = {"model": model, "messages": messages, "stream": True}
+
+    answer = ""
+    n_input_tokens, n_output_tokens = 0, 0
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(f"{base_url}/api/chat", json=payload) as response:
+            if response.status >= 400:
+                body = await response.text()
+                raise RuntimeError(f"Local chat request failed ({response.status}): {body[:200]}")
+
+            async for line in response.content:
+                line = line.strip()
+                if not line:
+                    continue
+                chunk = json.loads(line)
+                delta = chunk.get("message", {}).get("content", "")
+                if delta:
+                    answer += delta
+                if chunk.get("done"):
+                    n_input_tokens = chunk.get("prompt_eval_count", 0)
+                    n_output_tokens = chunk.get("eval_count", 0)
+                yield answer, n_input_tokens, n_output_tokens
 
 
 async def transcribe_audio(audio_file, language=None) -> str:

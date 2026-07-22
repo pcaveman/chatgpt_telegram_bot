@@ -56,16 +56,21 @@ You can deploy your own bot, or use mine: [@chatgpt_karfly_bot](https://t.me/cha
 - `/retry` – Regenerate last bot answer
 - `/new` – Start new dialog
 - `/mode` – Select chat mode
+- `/language` – Change transcription language (Secretary mode)
 - `/balance` – Show balance
 - `/settings` – Show settings
 - `/help` – Show help
 
+This repo can run as two independent Telegram bots from the same code: the **general** multi-mode bot above, and a single-purpose **Secretary** voice-transcription bot (no `/mode`/`/retry`, just transcription). See `docker-compose.yml` and `CLAUDE.md` for how the two are configured.
+
 ## Setup
+
+### General bot
 1. Get your [OpenAI API](https://openai.com/api/) key
 
 2. Get your Telegram bot token from [@BotFather](https://t.me/BotFather)
 
-3. Run the 2 commands below, then edit `config/config.env` to set your `TELEGRAM_TOKEN` and `OPENAI_API_KEY` (these are secrets and must stay out of `config.yml`), and edit `config/config.yml` for everything else:
+3. Run the 2 commands below, then edit `config/config.env` to set your `TELEGRAM_TOKEN` and `OPENAI_API_KEY` (these are secrets and must stay out of `config.yml`), and edit `config/config.yml` for everything else — including an optional local Ollama model instead of OpenAI for chat (`chat.provider: local`):
     ```bash
     mv config/config.example.yml config/config.yml
     mv config/config.example.env config/config.env
@@ -73,8 +78,18 @@ You can deploy your own bot, or use mine: [@chatgpt_karfly_bot](https://t.me/cha
 
 4. 🔥 And now **run**:
     ```bash
-    docker-compose --env-file config/config.env up --build
+    docker-compose up --build chatgpt_telegram_bot1
     ```
+
+### Secretary bot (optional, separate Telegram bot token)
+Same idea, using the `config.secretary.yml`/`config.secretary.env` pair:
+```bash
+mv config/config.example.secretary.yml config/config.secretary.yml
+mv config/config.example.secretary.env config/config.secretary.env
+docker-compose up --build secretary_telegram_bot_pi
+```
+
+Or run both at once with `docker-compose up --build`.
 
 ## ❤️ Top donations
 You can be in this list:

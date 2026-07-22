@@ -42,7 +42,20 @@ logger = logging.getLogger(__name__)
 user_semaphores = {}
 user_tasks = {}
 
-HELP_MESSAGE = """Commands:
+HELP_MESSAGE_GENERAL = """Commands:
+⚪ /retry – Regenerate last bot answer
+⚪ /new – Start new dialog
+⚪ /mode – Select chat mode
+⚪ /settings – Show settings
+⚪ /balance – Show balance
+⚪ /help – Show help
+
+🎨 Generate images from text prompts in <b>👩‍🎨 Artist</b> /mode
+👥 Add bot to <b>group chat</b>: /help_group_chat
+🎤 You can send <b>Voice Messages</b> instead of text
+"""
+
+HELP_MESSAGE_SECRETARY = """Commands:
 ⚪ /new – Start new dialog
 ⚪ /language – Change transcription language
 ⚪ /balance – Show balance
@@ -54,6 +67,8 @@ HELP_MESSAGE = """Commands:
 ⏱️ Long messages (>1 min) are automatically split into chunks for better accuracy
 👥 Add bot to <b>group chat</b>: /help_group_chat
 """
+
+HELP_MESSAGE = HELP_MESSAGE_SECRETARY if config.bot_mode == "secretary" else HELP_MESSAGE_GENERAL
 
 HELP_GROUP_CHAT_MESSAGE = """You can add bot to any <b>group chat</b> to help and entertain its participants!
 
@@ -98,9 +113,9 @@ async def register_user_if_not_exists(update: Update, context: CallbackContext, 
     if db.get_user_attribute(user.id, "current_model") is None:
         db.set_user_attribute(user.id, "current_model", config.models["available_text_models"][0])
     
-    # Always set to secretary mode since it's the only mode
     if db.get_user_attribute(user.id, "current_chat_mode") is None:
-        db.set_user_attribute(user.id, "current_chat_mode", "secretary")
+        default_chat_mode = "secretary" if config.bot_mode == "secretary" else "assistant"
+        db.set_user_attribute(user.id, "current_chat_mode", default_chat_mode)
 
     # back compatibility for n_used_tokens field
     n_used_tokens = db.get_user_attribute(user.id, "n_used_tokens")
@@ -152,14 +167,20 @@ async def start_handle(update: Update, context: CallbackContext):
     db.set_user_attribute(user_id, "last_interaction", datetime.now())
     db.start_new_dialog(user_id)
 
-    reply_text = "Hi! I'm your <b>Secretary</b> bot 📝\n\n"
-    reply_text += HELP_MESSAGE
+    if config.bot_mode == "secretary":
+        reply_text = "Hi! I'm your <b>Secretary</b> bot 📝\n\n"
+        reply_text += HELP_MESSAGE
+        await update.message.reply_text(reply_text, parse_mode=ParseMode.HTML)
 
-    await update.message.reply_text(reply_text, parse_mode=ParseMode.HTML)
-    
-    # Show language selection if not set
-    if not db.get_user_attribute(user_id, "secretary_language"):
-        await show_language_selection(update, context)
+        # Show language selection if not set
+        if not db.get_user_attribute(user_id, "secretary_language"):
+            await show_language_selection(update, context)
+    else:
+        reply_text = "Hi! I'm <b>ChatGPT</b> bot implemented with OpenAI API 🤖\n\n"
+        reply_text += HELP_MESSAGE
+
+        await update.message.reply_text(reply_text, parse_mode=ParseMode.HTML)
+        await show_chat_modes_handle(update, context)
 
 
 async def help_handle(update: Update, context: CallbackContext):
@@ -525,8 +546,32 @@ async def voice_message_handle(update: Update, context: CallbackContext):
     await register_user_if_not_exists(update, context, update.message.from_user)
     if await is_previous_message_not_answered_yet(update, context): return
 
-    # Always use secretary handler since it's the only mode
-    await secretary_voice_message_handle(update, context)
+    user_id = update.message.from_user.id
+    chat_mode = db.get_user_attribute(user_id, "current_chat_mode")
+
+    if chat_mode == "secretary":
+        await secretary_voice_message_handle(update, context)
+        return
+
+    db.set_user_attribute(user_id, "last_interaction", datetime.now())
+
+    voice = update.message.voice
+    voice_file = await context.bot.get_file(voice.file_id)
+
+    # store file in memory, not on disk
+    buf = io.BytesIO()
+    await voice_file.download_to_memory(buf)
+    buf.name = "voice.oga"  # file extension is required
+    buf.seek(0)  # move cursor to the beginning of the buffer
+
+    transcribed_text = await openai_utils.transcribe_audio(buf)
+    text = f"🎤: <i>{transcribed_text}</i>"
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+    # update n_transcribed_seconds
+    db.set_user_attribute(user_id, "n_transcribed_seconds", voice.duration + db.get_user_attribute(user_id, "n_transcribed_seconds"))
+
+    await message_handle(update, context, message=transcribed_text)
 
 
 async def secretary_voice_message_handle(update: Update, context: CallbackContext):
@@ -736,7 +781,7 @@ async def new_dialog_handle(update: Update, context: CallbackContext):
 
     user_id = update.message.from_user.id
     db.set_user_attribute(user_id, "last_interaction", datetime.now())
-    db.set_user_attribute(user_id, "current_model", "gpt-3.5-turbo")
+    db.set_user_attribute(user_id, "current_model", config.models["available_text_models"][0])
 
     db.start_new_dialog(user_id)
     await update.message.reply_text("Starting new dialog ✅")
@@ -1018,13 +1063,19 @@ async def error_handle(update: Update, context: CallbackContext) -> None:
         await context.bot.send_message(update.effective_chat.id, "Some error in error handler")
 
 async def post_init(application: Application):
-    await application.bot.set_my_commands([
-        BotCommand("/new", "Start new dialog"),
+    commands = [BotCommand("/new", "Start new dialog")]
+    if config.bot_mode != "secretary":
+        commands += [
+            BotCommand("/mode", "Select chat mode"),
+            BotCommand("/retry", "Re-generate response for previous query"),
+        ]
+    commands += [
         BotCommand("/language", "Change transcription language"),
         BotCommand("/balance", "Show balance"),
         BotCommand("/settings", "Show settings"),
         BotCommand("/help", "Show help message"),
-    ])
+    ]
+    await application.bot.set_my_commands(commands)
 
 def run_bot() -> None:
     application = (
@@ -1063,6 +1114,12 @@ def run_bot() -> None:
     application.add_handler(MessageHandler(filters.VOICE & user_filter, voice_message_handle))
 
     application.add_handler(CallbackQueryHandler(set_secretary_language_handle, pattern="^set_secretary_lang"))
+
+    if config.bot_mode != "secretary":
+        application.add_handler(CommandHandler("retry", retry_handle, filters=user_filter))
+        application.add_handler(CommandHandler("mode", show_chat_modes_handle, filters=user_filter))
+        application.add_handler(CallbackQueryHandler(show_chat_modes_callback_handle, pattern="^show_chat_modes"))
+        application.add_handler(CallbackQueryHandler(set_chat_mode_handle, pattern="^set_chat_mode"))
 
     application.add_handler(CommandHandler("settings", settings_handle, filters=user_filter))
     application.add_handler(CallbackQueryHandler(set_settings_handle, pattern="^set_settings"))
