@@ -59,6 +59,8 @@ Entry point: `voice_message_handle` → `secretary_voice_message_handle` in `bot
    - `"local"` → `_transcribe_local`, POSTs the audio to a self-hosted Whisper-compatible HTTP endpoint (`transcription.local.base_url` in `config.yml`), with its own file-size and timeout limits.
 5. Results longer than Telegram's 4096-char limit are split across multiple messages by `send_transcription_result`.
 
+The local Whisper engine runs in a sibling container on the same Raspberry Pi, publishing port 8081 to the host. `docker-compose.yml` runs the bot service with `network_mode: host` specifically so `transcription.local.base_url` can point at `http://localhost:8081/transcribe` instead of a LAN IP — don't reintroduce a hardcoded IP there, and don't remove `network_mode: host` without giving the bot another way to reach that port (e.g. a shared Docker network keyed on the engine's container name).
+
 `n_transcribed_seconds` on the user record accumulates usage for the `/balance` command's cost estimate (priced via `models.yml`'s `whisper` entry).
 
 ## Bot command/handler wiring

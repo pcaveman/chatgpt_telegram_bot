@@ -5,6 +5,7 @@ services:
     container_name: secretary_telegram_bot_pi
     command: python3 bot/bot.py
     restart: always
+    network_mode: host
     build:
       context: "."
       dockerfile: Dockerfile

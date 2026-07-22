@@ -12,7 +12,7 @@ transcription:
     model: whisper-1
     chunk_duration_seconds: 60
   local:
-    base_url: "http://192.168.0.148:8081/transcribe"
+    base_url: "http://localhost:8081/transcribe" # if the engine runs in a sibling container on the same host, run the bot with network_mode: host (see docker-compose.yml) and point this at localhost instead of a LAN IP
     model: base
     chunk_duration_seconds: 30
     max_file_size_mb: 25
