@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(config/config.env)",
+      "Grep(config/config.env)",
+      "Glob(config/config.env)"
+    ]
+  }
+}

@@ -65,7 +65,7 @@ You can deploy your own bot, or use mine: [@chatgpt_karfly_bot](https://t.me/cha
 
 2. Get your Telegram bot token from [@BotFather](https://t.me/BotFather)
 
-3. Edit `config/config.example.yml` to set your tokens and run 2 commands below (*if you're advanced user, you can also edit* `config/config.example.env`):
+3. Run the 2 commands below, then edit `config/config.env` to set your `TELEGRAM_TOKEN` and `OPENAI_API_KEY` (these are secrets and must stay out of `config.yml`), and edit `config/config.yml` for everything else:
     ```bash
     mv config/config.example.yml config/config.yml
     mv config/config.example.env config/config.env
