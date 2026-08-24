@@ -6,7 +6,10 @@
       "Glob(config/config.env)",
       "Read(config/config.secretary.env)",
       "Grep(config/config.secretary.env)",
-      "Glob(config/config.secretary.env)"
+      "Glob(config/config.secretary.env)",
+      "Read(config/config.swiss-valet.env)",
+      "Grep(config/config.swiss-valet.env)",
+      "Glob(config/config.swiss-valet.env)"
     ]
   }
 }

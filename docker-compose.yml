@@ -20,3 +20,14 @@ services:
     build:
       context: "."
       dockerfile: Dockerfile
+
+  swiss_valet_telegram_bot_pi:
+    container_name: swiss_valet_telegram_bot_pi
+    command: python3 bot/bot.py
+    restart: always
+    network_mode: host
+    environment:
+      - CONFIG_PROFILE=swiss-valet
+    build:
+      context: "."
+      dockerfile: Dockerfile

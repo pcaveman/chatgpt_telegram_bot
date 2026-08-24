@@ -133,6 +133,8 @@ config/config.yml
 config/config.env
 config/config.secretary.yml
 config/config.secretary.env
+config/config.swiss-valet.yml
+config/config.swiss-valet.env
 
 docker-compose.dev.yml
 

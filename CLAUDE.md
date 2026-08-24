@@ -41,8 +41,9 @@ docker-compose up --build
 `CONFIG_PROFILE` (an env var, set per docker-compose service) selects which `config.yml`/`config.env` pair loads:
 - unset/empty → `config.yml` / `config.env` (general profile)
 - `secretary` → `config.secretary.yml` / `config.secretary.env`
+- `swiss-valet` → `config.swiss-valet.yml` / `config.swiss-valet.env` (a second transcription-only bot, own Telegram token, own local Whisper engine on port 8085 — see below)
 
-`config.bot_mode` is derived directly from `CONFIG_PROFILE` (`"secretary"` or `"general"`) — there's deliberately no separate YAML flag for this, so file selection and behavior can never disagree. `chat_modes.yml` and `models.yml` are **shared, unsuffixed** across both profiles — both bots see the same 16+1 chat modes and the same model/pricing table; only the token, chosen provider, and default chat mode differ per profile.
+`config.bot_mode` defaults to the `CONFIG_PROFILE` value (`"secretary"` or `"general"`) but can be overridden per profile via a `bot_mode:` key in that profile's own `config*.yml` — this is how `swiss-valet` gets secretary-style (transcription-only) behavior despite not being named `"secretary"`. Only the profile's own yaml can set its own `bot_mode`, so file selection and behavior still can't drift *within* a profile; just don't add a `bot_mode:` override casually — every behavior branch in `bot/bot.py` keys off the literal string `"secretary"` vs anything else, so an override is only meaningful when it's exactly `secretary`. `chat_modes.yml` and `models.yml` are **shared, unsuffixed** across all profiles — every bot sees the same 16+1 chat modes and the same model/pricing table; only the token, chosen provider, and default chat mode differ per profile.
 
 All runtime config assembled at import time from `config/`:
 - `config{.profile}.yml` — non-secret feature toggles, `transcription:` block, `chat:` block (see below), `allowed_telegram_usernames`, etc.
@@ -52,7 +53,7 @@ All runtime config assembled at import time from `config/`:
 
 `config.example*.yml` / `config.example*.env` are the templates; the real per-profile files are gitignored.
 
-**Secrets live only in `config/config*.env`, never in the `.yml` files.** `.claude/settings.json` denies Claude Code `Read`/`Grep`/`Glob` on `config/config.env` and `config/config.secretary.env` — don't try to work around that to "check" the tokens; treat those files as write-only from this assistant's perspective. If a task needs a value from one, ask the user to confirm it out of band instead.
+**Secrets live only in `config/config*.env`, never in the `.yml` files.** `.claude/settings.json` denies Claude Code `Read`/`Grep`/`Glob` on `config/config.env`, `config/config.secretary.env`, and `config/config.swiss-valet.env` — don't try to work around that to "check" the tokens; treat those files as write-only from this assistant's perspective. If a task needs a value from one, ask the user to confirm it out of band instead. Add the same three deny rules for any future profile's `.env` file.
 
 ## Local chat provider (Ollama) — general mode only
 
@@ -78,7 +79,7 @@ Entry point: `voice_message_handle` in `bot/bot.py` checks the user's **`current
    - `"local"` → `_transcribe_local`, POSTs the audio to a self-hosted Whisper-compatible HTTP endpoint (`transcription.local.base_url`), with its own file-size and timeout limits.
 5. Results longer than Telegram's 4096-char limit are split across multiple messages by `send_transcription_result`.
 
-The local Whisper engine runs in a sibling container on the same Raspberry Pi, publishing port 8081 to the host. `docker-compose.yml` runs both bot services with `network_mode: host` specifically so `transcription.local.base_url` / `chat.local.base_url` can point at `localhost` instead of a LAN IP — don't reintroduce a hardcoded IP there, and don't remove `network_mode: host` without giving the bot another way to reach those sibling containers' ports.
+The local Whisper engine runs in a sibling container on the same Raspberry Pi, publishing its port to the host — port 8081 for the `secretary` profile, port 8085 for `swiss-valet` (each profile's own engine instance, set via that profile's `transcription.local.base_url`). `docker-compose.yml` runs all three bot services with `network_mode: host` specifically so `transcription.local.base_url` / `chat.local.base_url` can point at `localhost` instead of a LAN IP — don't reintroduce a hardcoded IP there, and don't remove `network_mode: host` without giving the bot another way to reach those sibling containers' ports.
 
 `n_transcribed_seconds` on the user record accumulates usage for the `/balance` command's cost estimate (priced via `models.yml`'s `whisper` entry).
 

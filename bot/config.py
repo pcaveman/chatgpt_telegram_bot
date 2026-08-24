@@ -7,10 +7,8 @@ config_dir = Path(__file__).parent.parent.resolve() / "config"
 
 # CONFIG_PROFILE selects which config.yml/config.env pair to load (e.g. "secretary" ->
 # config.secretary.yml / config.secretary.env). Empty/unset means the default "general" profile.
-# This same value doubles as bot_mode below, so file selection and behavior can never disagree.
 config_profile = os.environ.get("CONFIG_PROFILE", "").strip()
 _suffix = f".{config_profile}" if config_profile else ""
-bot_mode = config_profile if config_profile else "general"
 
 # load yaml config
 with open(config_dir / f"config{_suffix}.yml", 'r') as f:
@@ -18,6 +16,12 @@ with open(config_dir / f"config{_suffix}.yml", 'r') as f:
 
 # load .env config
 config_env = dotenv.dotenv_values(config_dir / f"config{_suffix}.env")
+
+# bot_mode drives all secretary-vs-general behavior branches in bot.py. It defaults to the
+# profile name (so the common case still can't drift from the selected files), but a profile
+# can override it via `bot_mode:` in its own yaml - e.g. a differently-named profile that should
+# still get secretary-only (transcription-only) behavior.
+bot_mode = config_yaml.get("bot_mode", config_profile if config_profile else "general")
 
 # config parameters
 telegram_token = config_env["TELEGRAM_TOKEN"]
