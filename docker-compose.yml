@@ -6,6 +6,12 @@ services:
     command: python3 bot/bot.py
     restart: always
     network_mode: host
+    # Local chat backend override (values also come from config/config.yml):
+    #   LOCAL_CHAT_BACKEND=ollama  -> gemma4:latest on Ollama :11434
+    #   LOCAL_CHAT_BACKEND=openai  -> qwen4 on llama.cpp :11435/v1  (raise it first: qwen.sh up)
+    # environment:
+    #   - LOCAL_CHAT_BACKEND=openai
+    #   - LOCAL_CHAT_MODEL=qwen4
     build:
       context: "."
       dockerfile: Dockerfile

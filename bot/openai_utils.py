@@ -44,7 +44,10 @@ class ChatGPT:
             try:
                 if config.chat_provider == "local":
                     messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
-                    answer, n_input_tokens, n_output_tokens = await _ollama_chat(self.model, messages)
+                    if config.chat_local_backend == "openai":
+                        answer, n_input_tokens, n_output_tokens = await _local_openai_chat(self.model, messages)
+                    else:
+                        answer, n_input_tokens, n_output_tokens = await _ollama_chat(self.model, messages)
                 elif self.model in {"gpt-3.5-turbo-16k", "gpt-3.5-turbo", "gpt-4", "gpt-4-1106-preview", "gpt-4-vision-preview"}:
                     messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
 
@@ -92,7 +95,11 @@ class ChatGPT:
 
                     answer = ""
                     n_input_tokens, n_output_tokens = 0, 0
-                    async for partial_answer, n_input_tokens, n_output_tokens in _ollama_chat_stream(self.model, messages):
+                    if config.chat_local_backend == "openai":
+                        _stream = _local_openai_chat_stream(self.model, messages)
+                    else:
+                        _stream = _ollama_chat_stream(self.model, messages)
+                    async for partial_answer, n_input_tokens, n_output_tokens in _stream:
                         answer = partial_answer
                         n_first_dialog_messages_removed = 0
                         yield "not_finished", answer, (n_input_tokens, n_output_tokens), n_first_dialog_messages_removed
@@ -157,7 +164,14 @@ class ChatGPT:
         answer = None
         while answer is None:
             try:
-                if self.model == "gpt-4-vision-preview":
+                if config.chat_provider == "local":
+                    # Local vision: qwen4 on llama.cpp (server must be up in vision mode,
+                    # i.e. qwen.sh up vision, which loads the --mmproj projector).
+                    messages = self._vision_prompt_messages_openai(
+                        message, dialog_messages, chat_mode, image_buffer
+                    )
+                    answer, n_input_tokens, n_output_tokens = await _local_openai_chat(self.model, messages)
+                elif self.model == "gpt-4-vision-preview":
                     messages = self._generate_prompt_messages(
                         message, dialog_messages, chat_mode, image_buffer
                     )
@@ -167,14 +181,14 @@ class ChatGPT:
                         **OPENAI_COMPLETION_OPTIONS
                     )
                     answer = r.choices[0].message.content
+                    n_input_tokens, n_output_tokens = (
+                        r.usage.prompt_tokens,
+                        r.usage.completion_tokens,
+                    )
                 else:
                     raise ValueError(f"Unsupported model: {self.model}")
 
                 answer = self._postprocess_answer(answer)
-                n_input_tokens, n_output_tokens = (
-                    r.usage.prompt_tokens,
-                    r.usage.completion_tokens,
-                )
             except openai.error.InvalidRequestError as e:  # too many tokens
                 if len(dialog_messages) == 0:
                     raise ValueError(
@@ -205,7 +219,24 @@ class ChatGPT:
         answer = None
         while answer is None:
             try:
-                if self.model == "gpt-4-vision-preview":
+                if config.chat_provider == "local":
+                    messages = self._vision_prompt_messages_openai(
+                        message, dialog_messages, chat_mode, image_buffer
+                    )
+
+                    answer = ""
+                    n_input_tokens, n_output_tokens = 0, 0
+                    async for partial_answer, n_input_tokens, n_output_tokens in _local_openai_chat_stream(self.model, messages):
+                        answer = partial_answer
+                        n_first_dialog_messages_removed = (
+                            n_dialog_messages_before - len(dialog_messages)
+                        )
+                        yield "not_finished", answer, (
+                            n_input_tokens,
+                            n_output_tokens,
+                        ), n_first_dialog_messages_removed
+
+                elif self.model == "gpt-4-vision-preview":
                     messages = self._generate_prompt_messages(
                         message, dialog_messages, chat_mode, image_buffer
                     )
@@ -298,6 +329,29 @@ class ChatGPT:
         else:
             messages.append({"role": "user", "content": message})
 
+        return messages
+
+    def _vision_prompt_messages_openai(self, message, dialog_messages, chat_mode, image_buffer: BytesIO = None):
+        """Messages with an image for an OpenAI-compatible server (llama.cpp / qwen4).
+
+        Differs from _generate_prompt_messages in the image part: the original code emits the
+        legacy `{"type": "image", "image": <base64>}` shape that the 2023 gpt-4-vision-preview
+        preview accepted, while llama.cpp (like any current OpenAI-compatible server) expects
+        `{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}`.
+        """
+        messages = self._generate_prompt_messages(message, dialog_messages, chat_mode)
+        if image_buffer is None:
+            return messages
+
+        b64 = self._encode_image(image_buffer)
+        # replace the plain-text user message with the multimodal one
+        messages[-1] = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": message},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            ],
+        }
         return messages
 
     def _postprocess_answer(self, answer):
@@ -406,6 +460,91 @@ async def _ollama_chat_stream(model, messages):
                 if chunk.get("done"):
                     n_input_tokens = chunk.get("prompt_eval_count", 0)
                     n_output_tokens = chunk.get("eval_count", 0)
+                yield answer, n_input_tokens, n_output_tokens
+
+
+def _local_openai_url():
+    """Base URL of the OpenAI-compatible local server (llama.cpp: http://localhost:11435/v1)."""
+    return config.chat_local.get("base_url", "http://localhost:11435/v1").rstrip("/")
+
+
+def _local_openai_headers():
+    # llama.cpp ignores the key entirely, but the header keeps this interchangeable with vLLM,
+    # LM Studio, Ollama's /v1 endpoint, etc., which do want one.
+    api_key = config.chat_local.get("api_key", "none")
+    return {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+
+
+def _local_openai_payload(model, messages, stream):
+    payload = {"model": model, "messages": messages, "stream": stream}
+    if stream:
+        # ask for token counts in the final chunk (llama.cpp honours it; others ignore it)
+        payload["stream_options"] = {"include_usage": True}
+    # Pass-through for server-specific extras, e.g. disabling Qwen's thinking phase:
+    #   chat.local.options: { chat_template_kwargs: { enable_thinking: false } }
+    options = config.chat_local.get("options")
+    if isinstance(options, dict):
+        payload.update(options)
+    return payload
+
+
+async def _local_openai_chat(model, messages):
+    """Non-streaming call to a local OpenAI-compatible server (llama.cpp serving qwen4)."""
+    url = f"{_local_openai_url()}/chat/completions"
+    timeout_seconds = config.chat_local.get("timeout_seconds", 120)
+
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(url, json=_local_openai_payload(model, messages, False),
+                                headers=_local_openai_headers()) as response:
+            body = await response.text()
+            if response.status >= 400:
+                raise RuntimeError(f"Local chat request failed ({response.status}): {body[:200]}")
+
+    data = json.loads(body)
+    choice = (data.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    # qwen4 keeps its thinking in reasoning_content; only fall back to it if content came back empty
+    answer = message.get("content") or message.get("reasoning_content") or ""
+    usage = data.get("usage") or {}
+    return answer, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
+
+
+async def _local_openai_chat_stream(model, messages):
+    """Streaming call to a local OpenAI-compatible server. Yields (answer_so_far, n_input, n_output)."""
+    url = f"{_local_openai_url()}/chat/completions"
+    timeout_seconds = config.chat_local.get("timeout_seconds", 120)
+
+    answer = ""
+    n_input_tokens, n_output_tokens = 0, 0
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(url, json=_local_openai_payload(model, messages, True),
+                                headers=_local_openai_headers()) as response:
+            if response.status >= 400:
+                body = await response.text()
+                raise RuntimeError(f"Local chat request failed ({response.status}): {body[:200]}")
+
+            async for raw_line in response.content:
+                line = raw_line.decode("utf-8", "ignore").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data_str = line[len("data:"):].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+
+                for choice in chunk.get("choices") or []:
+                    delta = (choice.get("delta") or {}).get("content")
+                    if delta:
+                        answer += delta
+                usage = chunk.get("usage") or {}
+                if usage:
+                    n_input_tokens = usage.get("prompt_tokens", n_input_tokens)
+                    n_output_tokens = usage.get("completion_tokens", n_output_tokens)
                 yield answer, n_input_tokens, n_output_tokens
 
 

@@ -135,6 +135,8 @@ config/config.secretary.yml
 config/config.secretary.env
 config/config.swiss-valet.yml
 config/config.swiss-valet.env
+# deployment bundle: gzip of the whole config/ dir, includes the real *.env secrets
+config/config.zip
 
 docker-compose.dev.yml
 

@@ -225,9 +225,17 @@ async def _vision_message_handle_fn(
     user_id = update.message.from_user.id
     current_model = db.get_user_attribute(user_id, "current_model")
 
-    if current_model != "gpt-4-vision-preview":
+    if config.chat_provider == "local" and not config.local_vision_supported:
         await update.message.reply_text(
-            "🥲 Images processing is only available for <b>gpt-4-vision-preview</b> model. Please change your settings in /settings",
+            "🥲 Images are not available with the local Ollama backend. "
+            "Switch <b>chat.local.backend</b> to <b>openai</b> (qwen4 on llama.cpp) in config.yml.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if current_model != config.vision_model:
+        await update.message.reply_text(
+            f"🥲 Image processing is only available for the <b>{config.vision_model}</b> model. Please change your settings in /settings",
             parse_mode=ParseMode.HTML,
         )
         return
@@ -499,11 +507,11 @@ async def message_handle(update: Update, context: CallbackContext, message=None,
             await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
     async with user_semaphores[user_id]:
-        if current_model == "gpt-4-vision-preview" or update.message.photo is not None and len(update.message.photo) > 0:
-            logger.error('gpt-4-vision-preview')
-            if current_model != "gpt-4-vision-preview":
-                current_model = "gpt-4-vision-preview"
-                db.set_user_attribute(user_id, "current_model", "gpt-4-vision-preview")
+        if current_model == config.vision_model or update.message.photo is not None and len(update.message.photo) > 0:
+            logger.error('vision message')
+            if current_model != config.vision_model:
+                current_model = config.vision_model
+                db.set_user_attribute(user_id, "current_model", config.vision_model)
             task = asyncio.create_task(
                 _vision_message_handle_fn(update, context, use_new_dialog_timeout=use_new_dialog_timeout)
             )

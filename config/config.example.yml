@@ -21,9 +21,17 @@ transcription:
 chat:
   provider: openai  # openai | local
   local:
-    base_url: "http://localhost:11434" # Ollama's default port; run the bot with network_mode: host (see docker-compose.yml) to reach a sibling Ollama container via localhost
+    # Protocol of the local server:
+    #   ollama -> Ollama's native /api/chat       (e.g. gemma4:latest on http://localhost:11434)
+    #   openai -> OpenAI-compatible /v1           (e.g. qwen4 on llama.cpp, http://localhost:11435/v1)
+    backend: ollama
+    base_url: "http://localhost:11434" # with backend=openai use e.g. http://localhost:11435/v1
     model: "gemma4:latest" # the only text model offered in /settings when provider is local
+    api_key: "none" # only used by backend=openai; local servers ignore the value
     timeout_seconds: 120
+    # options:            # extra fields merged into the chat request body (backend=openai)
+    #   chat_template_kwargs:
+    #     enable_thinking: false   # Qwen3-style models: answer instead of a reasoning trace
 
 # prices
 chatgpt_price_per_1000_tokens: 0.002

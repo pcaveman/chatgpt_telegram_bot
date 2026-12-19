@@ -55,9 +55,34 @@ All runtime config assembled at import time from `config/`:
 
 **Secrets live only in `config/config*.env`, never in the `.yml` files.** `.claude/settings.json` denies Claude Code `Read`/`Grep`/`Glob` on `config/config.env`, `config/config.secretary.env`, and `config/config.swiss-valet.env` — don't try to work around that to "check" the tokens; treat those files as write-only from this assistant's perspective. If a task needs a value from one, ask the user to confirm it out of band instead. Add the same three deny rules for any future profile's `.env` file.
 
-## Local chat provider (Ollama) — general mode only
+## Local chat provider — general mode only
 
-Mirrors `transcription.provider` (below): `chat.provider` in `config.yml` is `openai` (default) or `local`. When `local`, `bot/config.py` overrides `config.models["available_text_models"]` to just the configured model (default `gemma4:latest`) and synthesizes a zero-cost `models["info"]` entry for it if `models.yml` wasn't hand-edited to include it — so it becomes the *only* selectable model in `/settings`, not an addition to the GPT list. `bot/openai_utils.py::ChatGPT` routes to a sibling Ollama server's native `/api/chat` endpoint (`chat.local.base_url`, default `http://localhost:11434`) via `_ollama_chat`/`_ollama_chat_stream` instead of the OpenAI API, reusing the same `_generate_prompt_messages` prompt construction. Ollama's `prompt_eval_count`/`eval_count` stand in for input/output token counts in `/balance` bookkeeping (harmless since pricing is $0). The OpenAI-specific "drop oldest dialog message and retry on token-limit error" loop doesn't apply to local calls — out of scope, not implemented. Vision is simply unreachable in local-chat mode since `gpt-4-vision-preview` isn't in `available_text_models` when `chat.provider == "local"`.
+Mirrors `transcription.provider` (below): `chat.provider` in `config.yml` is `openai` (default) or `local`. When `local`, `bot/config.py` overrides `config.models["available_text_models"]` to just the configured model and synthesizes a zero-cost `models["info"]` entry for it if `models.yml` wasn't hand-edited to include it — so it becomes the *only* selectable model in `/settings`, not an addition to the GPT list.
+
+**Two local backends**, chosen by `chat.local.backend` (or the `LOCAL_CHAT_BACKEND` env var, plus `LOCAL_CHAT_MODEL` for the model — handy when flipping a container without editing yaml):
+
+| `backend` | talks to | helper | example |
+|---|---|---|---|
+| `ollama` (default) | Ollama's **native** `/api/chat` | `_ollama_chat` / `_ollama_chat_stream` | `gemma4:latest` on `http://localhost:11434` |
+| `openai` | any **OpenAI-compatible** `/chat/completions` | `_local_openai_chat` / `_local_openai_chat_stream` | `qwen4` on llama.cpp, `http://localhost:11435/v1` |
+
+Both reuse the same `_generate_prompt_messages` prompt construction. Token counts come from Ollama's `prompt_eval_count`/`eval_count` or the OpenAI `usage` object (harmless: pricing is $0). The OpenAI-specific "drop oldest dialog message and retry on token-limit" loop doesn't apply to local calls — out of scope, not implemented.
+
+**Vision (photos) — `config.vision_model`.** `bot.py` used to hard-code `gpt-4-vision-preview` in both the photo router and `_vision_message_handle_fn`, so any photo in local mode died with `Unknown model: gpt-4-vision-preview`. It now resolves the model through `config.vision_model`:
+
+- `provider: openai` → `gpt-4-vision-preview` (unchanged behaviour).
+- `provider: local` + `backend: openai` → the local model itself (`qwen4`); llama.cpp does vision when the server was raised with the projector, i.e. `qwen.sh up vision`. `config.local_vision_supported` is True in this case.
+- `provider: local` + `backend: ollama` → unsupported; `local_vision_supported` is False and the bot tells the user to switch the backend instead of crashing.
+
+The image itself goes through `_vision_prompt_messages_openai`, because the original `_generate_prompt_messages(image_buffer=...)` emits the legacy `{"type": "image", "image": <base64>}` part from the 2023 vision preview, while llama.cpp (and every current OpenAI-compatible server) expects `{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}`.
+
+The `openai` backend exists so the bot can talk to the **llama.cpp qwen4 server** (`:11435`, `qwen.sh up`) — Ollama's own qwen4 runs at ~14.6 tok/s, llama.cpp at ~43. Notes:
+
+- `chat.local.api_key` is sent as a Bearer header but llama.cpp ignores the value (`"none"` is fine).
+- `chat.local.options` is merged verbatim into the request body — used to pass
+  `chat_template_kwargs: {enable_thinking: false}` so a Qwen3-style model answers instead of printing a reasoning trace.
+- The server must be running; the bot has no fallback. Raising it while the GPU is busy with Whisper will fail (`qwen.sh up` needs ~15.7 GiB).
+- `qwen4` also keeps its thinking in `reasoning_content`; the helper only falls back to that field when `content` comes back empty.
 
 ## Database: two implementations, only one is live
 
