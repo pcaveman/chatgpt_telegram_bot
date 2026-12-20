@@ -30,7 +30,14 @@ services:
   swiss_valet_telegram_bot_pi:
     container_name: swiss_valet_telegram_bot_pi
     command: python3 bot/bot.py
-    restart: always
+    # Deliberately NOT started by a plain `docker-compose up -d`: this bot's transcription engine
+    # (whisper-swiss-de on :8085, Swiss-German model) is not raised by default either, so starting
+    # the bot alone would just produce connection errors on every voice message. Bring both up
+    # together when German/Swiss-German practice is actually wanted:
+    #   docker-compose --profile swiss up -d swiss_valet_telegram_bot_pi
+    #   cd ~/Documents/projects/DockerRuns/whisper-swiss-de && WHISPER_DEVICE=cpu docker-compose up -d
+    profiles: ["swiss"]
+    restart: "no"
     network_mode: host
     environment:
       - CONFIG_PROFILE=swiss-valet

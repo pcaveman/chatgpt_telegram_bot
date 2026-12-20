@@ -29,12 +29,28 @@ cp config/config.example.secretary.env config/config.secretary.env
 CONFIG_PROFILE=secretary python3 bot/bot.py
 ```
 
-Run both via Docker (as deployed on the Pi):
+Run the two default bots via Docker (as deployed on the Pi):
 ```bash
 docker-compose up --build
 ```
 
-`rebuild_run.sh <service-name>` rebuilds and restarts a single docker-compose service (`chatgpt_telegram_bot1` or `secretary_telegram_bot_pi`) without touching the other container.
+**The third profile, `swiss-valet`, is deliberately NOT started by a plain `docker-compose up -d`.**
+It sits behind the `swiss` compose profile because its transcription engine (`whisper-swiss-de`,
+port 8085, a Swiss-German fine-tune) is not raised by default either — starting the bot alone would
+just produce connection errors on every voice message. Raise both together when German/Swiss-German
+practice is actually wanted:
+```bash
+docker-compose --profile swiss up -d swiss_valet_telegram_bot_pi
+cd ~/Documents/projects/DockerRuns/whisper-swiss-de && WHISPER_DEVICE=cpu docker-compose up -d
+```
+Its `restart:` is `"no"` for the same reason — do not flip it back to `always`.
+
+`rebuild_run.sh <service-name>` rebuilds and restarts a single docker-compose service
+(`chatgpt_telegram_bot1`, `secretary_telegram_bot_pi`, or `swiss_valet_telegram_bot_pi`) without
+touching the other containers. **Rebuild — don't just restart — after editing a `config/config*.yml`:**
+those files are copied into the image, not mounted, so a running container keeps serving the old
+values (this bit once: the secretary bot kept `timeout_seconds: 120` for a day after the yaml said
+`900`).
 
 ## Config profiles (`bot/config.py`)
 
