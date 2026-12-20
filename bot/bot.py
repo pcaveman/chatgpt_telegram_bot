@@ -251,7 +251,10 @@ async def _vision_message_handle_fn(
 
     buf = None
     if update.message.effective_attachment:
-        photo = update.message.effective_attachment[-1]
+        attachment = update.message.effective_attachment
+        # a photo arrives as a list of sizes; anything else (voice, document, video) is not a list
+        # and indexing it crashed with getattr(): attribute name must be string
+        photo = attachment[-1] if isinstance(attachment, (list, tuple)) else attachment
         photo_file = await context.bot.get_file(photo.file_id)
 
         # store file in memory, not on disk
@@ -382,6 +385,22 @@ async def unsupport_message_handle(update: Update, context: CallbackContext, mes
     await update.message.reply_text(error_text)
     return
 
+def wants_vision_route(update: Update, current_model: str) -> bool:
+    """Whether this update must be handled by the vision (photo) path.
+
+    A real photo always is. The vision *model* may only decide in OpenAI mode, where the user has to
+    pick gpt-4-vision-preview deliberately. In local mode the single local model doubles as the
+    vision model, so an `current_model == config.vision_model` test is true for *every* update —
+    which is exactly how text and voice messages ended up in _vision_message_handle_fn and crashed
+    on `effective_attachment[-1]` (TypeError: getattr(): attribute name must be string).
+    """
+    message = getattr(update, "message", None)
+    photo = getattr(message, "photo", None)
+    if photo is not None and len(photo) > 0:
+        return True
+    return config.chat_provider == "openai" and current_model == config.vision_model
+
+
 async def message_handle(update: Update, context: CallbackContext, message=None, use_new_dialog_timeout=True):
     # check if bot was mentioned (for group chats)
     if not await is_bot_mentioned(update, context):
@@ -507,9 +526,12 @@ async def message_handle(update: Update, context: CallbackContext, message=None,
             await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
     async with user_semaphores[user_id]:
-        if current_model == config.vision_model or update.message.photo is not None and len(update.message.photo) > 0:
-            logger.error('vision message')
-            if current_model != config.vision_model:
+        # Only an actual image goes down the vision path — see wants_vision_route() for why the
+        # model name alone must not decide that in local mode.
+        if wants_vision_route(update, current_model):
+            logger.info('vision message (photo=%s)',
+                        update.message.photo is not None and len(update.message.photo) > 0)
+            if config.chat_provider == "openai" and current_model != config.vision_model:
                 current_model = config.vision_model
                 db.set_user_attribute(user_id, "current_model", config.vision_model)
             task = asyncio.create_task(
@@ -1049,6 +1071,13 @@ async def error_handle(update: Update, context: CallbackContext) -> None:
     logger.error(msg="Exception while handling an update:", exc_info=context.error)
 
     try:
+        # an error outside any update (e.g. a network failure during getUpdates) reaches this handler
+        # with update=None; reporting it crashed the handler itself with
+        # AttributeError: 'NoneType' object has no attribute 'effective_chat'
+        if update is None or update.effective_chat is None:
+            logger.error("error handler: no chat to report to (update=%r)", update)
+            return
+
         # collect error message
         tb_list = traceback.format_exception(None, context.error, context.error.__traceback__)
         tb_string = "".join(tb_list)

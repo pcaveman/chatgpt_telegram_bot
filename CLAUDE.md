@@ -76,6 +76,17 @@ Both reuse the same `_generate_prompt_messages` prompt construction. Token count
 
 The image itself goes through `_vision_prompt_messages_openai`, because the original `_generate_prompt_messages(image_buffer=...)` emits the legacy `{"type": "image", "image": <base64>}` part from the 2023 vision preview, while llama.cpp (and every current OpenAI-compatible server) expects `{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}`.
 
+**Route photos by attachment, not by model name.** `message_handle` calls `wants_vision_route(update, current_model)`: an actual `update.message.photo` always wins, while `current_model == config.vision_model` only decides when `chat.provider` is `openai`. In local mode the single local model *is* the vision model, so the old model-name test was true for every update — text and voice messages were pushed into `_vision_message_handle_fn` and died on `update.message.effective_attachment[-1]` with `TypeError: getattr(): attribute name must be string` (a voice message's `effective_attachment` is a `Voice`, not a list). That code also now indexes defensively. Keep this predicate in that one function — it is the only thing standing between "a photo" and "everything" in local mode.
+
+`error_handle` returns early when `update` (or its `effective_chat`) is `None`, which happens for failures outside any update (e.g. `telegram.error.NetworkError: Bad Gateway` during `getUpdates`); previously the handler crashed while reporting, so every such error produced a second traceback instead of one.
+
+### Transcription
+
+`transcription.provider: local` posts the whole audio buffer to `transcription.local.base_url` — on this box that is the **local Whisper engine on port 8081** (`whisper.sh cpu` / `whisper.sh gpu`), not OpenAI. Two things matter for it:
+
+- `timeout_seconds` must cover a slow engine: the CPU engine (faster-whisper large-v3, int8) runs ≈0.4× realtime, so a 5-minute voice note needs ≈2 minutes. Configs use 900.
+- `language` (empty = auto) is forwarded as an optional form field, as is the per-user language the secretary bots select in their UI. Whisper decides the language once from the first ~30 s and then *translates* into whatever it guessed — that is how Italian speech used to come back as Spanish; passing the language removes the guessing. The ROCm image ignores the field, the CPU engine honours it (`whisper.sh transcribe FILE --lang it`).
+
 The `openai` backend exists so the bot can talk to the **llama.cpp qwen4 server** (`:11435`, `qwen.sh up`) — Ollama's own qwen4 runs at ~14.6 tok/s, llama.cpp at ~43. Notes:
 
 - `chat.local.api_key` is sent as a Bearer header but llama.cpp ignores the value (`"none"` is fine).

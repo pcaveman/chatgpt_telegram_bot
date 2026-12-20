@@ -550,7 +550,7 @@ async def _local_openai_chat_stream(model, messages):
 
 async def transcribe_audio(audio_file, language=None) -> str:
     if config.transcription_provider == "local":
-        return await _transcribe_local(audio_file)
+        return await _transcribe_local(audio_file, language=language)
     return await _transcribe_openai(audio_file, language=language)
 
 
@@ -563,7 +563,7 @@ async def _transcribe_openai(audio_file, language=None) -> str:
     return r["text"] or ""
 
 
-async def _transcribe_local(audio_file) -> str:
+async def _transcribe_local(audio_file, language=None) -> str:
     local_config = config.transcription_local
     base_url = local_config.get("base_url")
     if not base_url:
@@ -572,6 +572,10 @@ async def _transcribe_local(audio_file) -> str:
     model = local_config.get("model", "base")
     max_file_size_mb = local_config.get("max_file_size_mb", 25)
     timeout_seconds = local_config.get("timeout_seconds", 120)
+    # The engine picks the language itself once, from the first ~30 s, and then translates into
+    # whatever it guessed (Italian speech coming back as Spanish). An explicit language removes the
+    # guesswork; our engine accepts it as an optional form field, the OpenAI-shaped one ignores it.
+    language = language or local_config.get("language") or ""
 
     audio_file.seek(0)
     audio_bytes = audio_file.read()
@@ -585,6 +589,8 @@ async def _transcribe_local(audio_file) -> str:
     form = aiohttp.FormData()
     form.add_field("file", audio_bytes, filename=filename, content_type="application/octet-stream")
     form.add_field("model", model)
+    if language:
+        form.add_field("language", language)
 
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
     async with aiohttp.ClientSession(timeout=timeout) as session:

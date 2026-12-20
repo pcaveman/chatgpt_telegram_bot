@@ -13,10 +13,13 @@ transcription:
     chunk_duration_seconds: 60
   local:
     base_url: "http://localhost:8081/transcribe" # if the engine runs in a sibling container on the same host, run the bot with network_mode: host (see docker-compose.yml) and point this at localhost instead of a LAN IP
-    model: base
-    chunk_duration_seconds: 30
-    max_file_size_mb: 25
-    timeout_seconds: 120
+    model: base # only used by OpenAI-shaped servers; our engine uses whatever model it loaded
+    chunk_duration_seconds: 30 # unused for a local engine: the whole file goes in one request
+    max_file_size_mb: 60
+    timeout_seconds: 900 # must cover a slow engine: local CPU whisper runs ~0.4x realtime
+    language: "" # "" = auto-detect; set an ISO code (eg. "de") to stop the engine guessing — it
+                 # detects the language once from the first ~30 s and then TRANSLATES into it,
+                 # which is how Italian speech can come back as Spanish
 
 chat:
   provider: openai  # openai | local
